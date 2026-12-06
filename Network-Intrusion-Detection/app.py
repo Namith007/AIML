@@ -23,6 +23,15 @@ def load_bundle():
     )
     return joblib.load(model_path)
 
+@st.cache_resource
+def load_unsw_bundle():
+    model_path = hf_hub_download(
+        repo_id=MODEL_REPO_ID,
+        repo_type="space",
+        filename="unsw_nb15_bundle.pkl",
+    )
+    return joblib.load(model_path)
+
 st.markdown("""
 <style>
     .stApp { background: #080f1e; color: #eef4ff; }
@@ -336,3 +345,114 @@ with st.expander("Analyse your own NSL-KDD test file"):
                     )
         except Exception as exc:
             st.error(f"Could not analyse the file: {exc}")
+
+
+with st.expander("Analyse UNSW-NB15 test file"):
+    st.caption(
+        "Upload the UNSW-NB15 testing-set.csv file. The app uses a separate model "
+        "trained on UNSW-NB15 and can report metrics when the true label columns are present."
+    )
+    unsw_file = st.file_uploader(
+        "Choose UNSW-NB15 CSV",
+        type=["csv"],
+        key="unsw_benchmark_upload",
+    )
+    if unsw_file is not None:
+        try:
+            with st.spinner("Loading the UNSW-NB15 model and analysing records..."):
+                unsw_bundle = load_unsw_bundle()
+                unsw_file.seek(0)
+                unsw_raw = pd.read_csv(unsw_file, skipinitialspace=True)
+
+                # Also accept headerless UNSW-NB15 CSV files.
+                if "dur" not in [str(c).strip().lower() for c in unsw_raw.columns]:
+                    unsw_file.seek(0)
+                    unsw_raw = pd.read_csv(unsw_file, header=None, skipinitialspace=True)
+                    if unsw_raw.shape[1] == len(unsw_bundle["all_columns"]):
+                        unsw_raw.columns = unsw_bundle["all_columns"]
+                    else:
+                        st.error(
+                            f"Expected {len(unsw_bundle['all_columns'])} UNSW-NB15 columns; "
+                            f"found {unsw_raw.shape[1]}."
+                        )
+                        st.stop()
+
+                feature_names = unsw_bundle["feature_cols"]
+                missing_features = [c for c in feature_names if c not in unsw_raw.columns]
+                if missing_features:
+                    st.error("Missing required UNSW-NB15 columns: " + ", ".join(missing_features[:12]))
+                    st.stop()
+
+                unsw_X = unsw_raw[feature_names].copy()
+                unsw_Xt = unsw_bundle["preprocessor"].transform(unsw_X)
+
+                binary_model = unsw_bundle["binary_model"]
+                positive_class_index = list(binary_model.classes_).index(1)
+                unsw_attack_probability = binary_model.predict_proba(unsw_Xt)[:, positive_class_index]
+                unsw_binary_prediction = binary_model.predict(unsw_Xt).astype(int)
+                unsw_attack_category = unsw_bundle["multiclass_model"].predict(unsw_Xt).astype(str)
+
+                unsw_results = pd.DataFrame({
+                    "Attack probability": np.round(unsw_attack_probability, 4),
+                    "Predicted label": unsw_binary_prediction,
+                    "Predicted attack category": unsw_attack_category,
+                    "Verdict": np.where(unsw_binary_prediction == 1, "Attack", "Normal"),
+                })
+                for field in ["id", "proto", "service", "state", "label", "attack_cat"]:
+                    if field in unsw_raw.columns:
+                        out_name = "ID" if field == "id" else (
+                            "Actual " + field if field in ["label", "attack_cat"] else field
+                        )
+                        unsw_results.insert(0 if field == "id" else len(unsw_results.columns), out_name, unsw_raw[field].values)
+
+            total_unsw = len(unsw_results)
+            flagged_unsw = int((unsw_results["Predicted label"] == 1).sum())
+            normal_unsw = total_unsw - flagged_unsw
+            st.success(f"UNSW-NB15 analysis completed: {total_unsw:,} records processed.")
+
+            u1, u2, u3 = st.columns(3)
+            u1.metric("Connections analysed", f"{total_unsw:,}")
+            u2.metric("Predicted attacks", f"{flagged_unsw:,}")
+            u3.metric("Predicted normal", f"{normal_unsw:,}")
+
+            if "label" in unsw_raw.columns:
+                from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, confusion_matrix
+                actual_binary = pd.to_numeric(unsw_raw["label"], errors="coerce")
+                valid = actual_binary.notna()
+                if valid.any():
+                    y_true = actual_binary[valid].astype(int)
+                    y_pred = unsw_binary_prediction[valid.to_numpy()]
+                    st.subheader("Binary model evaluation on uploaded test labels")
+                    e1, e2, e3, e4 = st.columns(4)
+                    e1.metric("Accuracy", f"{accuracy_score(y_true, y_pred):.2%}")
+                    e2.metric("Precision", f"{precision_score(y_true, y_pred, zero_division=0):.2%}")
+                    e3.metric("Recall", f"{recall_score(y_true, y_pred, zero_division=0):.2%}")
+                    e4.metric("F1-score", f"{f1_score(y_true, y_pred, zero_division=0):.2%}")
+                    cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
+                    st.caption("Confusion matrix — rows are actual labels; columns are predicted labels.")
+                    st.dataframe(
+                        pd.DataFrame(cm, index=["Actual Normal", "Actual Attack"], columns=["Predicted Normal", "Predicted Attack"]),
+                        use_container_width=True,
+                    )
+
+            if "attack_cat" in unsw_raw.columns:
+                from sklearn.metrics import accuracy_score
+                actual_categories = unsw_raw["attack_cat"].astype(str).str.strip()
+                category_accuracy = accuracy_score(actual_categories, unsw_attack_category)
+                st.metric("Attack-category classification accuracy", f"{category_accuracy:.2%}")
+
+            st.subheader("UNSW-NB15 connection predictions")
+            st.dataframe(unsw_results.head(500), use_container_width=True, hide_index=True)
+            st.download_button(
+                "Download UNSW-NB15 predictions",
+                data=unsw_results.to_csv(index=False).encode("utf-8"),
+                file_name="unsw_nb15_intrusion_predictions.csv",
+                mime="text/csv",
+                key="download_unsw_predictions",
+            )
+        except Exception as exc:
+            st.error(f"Could not analyse the UNSW-NB15 file: {exc}")
+            st.info(
+                "Check that unsw_nb15_bundle.pkl has been uploaded to the root of your "
+                "Hugging Face Space repository and that the CSV has the UNSW-NB15 columns."
+            )
