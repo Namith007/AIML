@@ -215,6 +215,31 @@ def build_batch(source, count, scenario, category_filter, seed):
         return chosen
     if source is not None:
         data = source.copy()
+        # NSL-KDD test files commonly place the true attack label after the 41 features.
+        label_col = "extra_0" if "extra_0" in data.columns else ("label" if "label" in data.columns else None)
+        if label_col:
+            labels = data[label_col].astype(str).str.strip().str.lower().str.rstrip(".")
+            data = data.copy()
+            data["_actual_attack"] = labels.ne("normal")
+            if scenario == "Mostly normal":
+                normal_share, attack_share = .8, .2
+            elif scenario == "Balanced traffic":
+                normal_share, attack_share = .5, .5
+            else:
+                normal_share, attack_share = .2, .8
+            normal_pool = data[data["_actual_attack"] == False]
+            attack_pool = data[data["_actual_attack"] == True]
+            n_attack = min(len(attack_pool), int(round(count * attack_share)))
+            n_normal = min(len(normal_pool), count - n_attack)
+            remaining = count - n_attack - n_normal
+            pieces = []
+            if n_normal: pieces.append(normal_pool.sample(n=n_normal, random_state=seed))
+            if n_attack: pieces.append(attack_pool.sample(n=n_attack, random_state=seed+1))
+            if remaining:
+                spare = data.drop(index=pd.concat(pieces).index) if pieces else data
+                if len(spare): pieces.append(spare.sample(n=min(remaining,len(spare)), random_state=seed+2))
+            chosen = pd.concat(pieces).sample(frac=1, random_state=seed).reset_index(drop=True)
+            return chosen.drop(columns=["_actual_attack"])
         if len(data) < count: count = len(data)
         return data.sample(n=count, random_state=seed).reset_index(drop=True)
     return generate_nsl_demo(count, .2 if scenario=="Mostly normal" else (.5 if scenario=="Balanced traffic" else .8), seed)
@@ -258,7 +283,13 @@ if generate or "replay_batch" not in st.session_state or st.session_state.get("r
                 result["Predicted category"] = categories_pred
                 result["Attack probability"] = probs
                 result["Verdict"] = np.where(probs>=.5,"Attack","Normal")
-                result["Actual traffic"] = "Not labelled in generated NSL demo"
+                label_col = "extra_0" if "extra_0" in chosen.columns else ("label" if "label" in chosen.columns else None)
+                if label_col:
+                    actual_labels = chosen[label_col].astype(str).str.strip().str.rstrip(".")
+                    result["Actual category"] = actual_labels.values
+                    result["Actual traffic"] = np.where(actual_labels.str.lower().eq("normal"),"Normal","Attack")
+                else:
+                    result["Actual traffic"] = "Illustrative demo (no true labels)"
             st.session_state["replay_batch"] = result.reset_index(drop=True)
             st.session_state["replay_dataset"] = dataset_name
     except Exception as exc:
