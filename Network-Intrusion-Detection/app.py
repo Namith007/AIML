@@ -71,9 +71,9 @@ with st.sidebar:
 
 if dataset_name == "UNSW-NB15":
     bundle = load_unsw_bundle()
-    feature_cols = bundle["feature_cols"]
-    cat_cols = bundle["categorical_cols"]
-    source_columns = bundle["all_columns"]
+    # The uploaded UNSW bundle uses raw_cols/cat_cols/columns/scaler and rf_* keys.
+    feature_cols = bundle["raw_cols"]
+    cat_cols = bundle["cat_cols"]
     dataset_df = None
     source_name = "UNSW-NB15 testing dataset"
     try:
@@ -119,13 +119,19 @@ def predict_nsl(frame):
     return prob, names
 
 def predict_unsw(frame):
-    X = frame[bundle["feature_cols"]].copy()
-    Xt = bundle["preprocessor"].transform(X)
-    model = bundle["binary_model"]
-    pos_idx = list(model.classes_).index(1)
-    prob = model.predict_proba(Xt)[:, pos_idx]
-    binary = model.predict(Xt).astype(int)
-    categories = bundle["multiclass_model"].predict(Xt).astype(str)
+    # Apply the same one-hot encoding and column order used during training.
+    X = frame[bundle["raw_cols"]].copy()
+    X = pd.get_dummies(X, columns=bundle["cat_cols"]) if bundle["cat_cols"] else X
+    X = X.reindex(columns=bundle["columns"], fill_value=0).astype(float)
+    Xt = bundle["scaler"].transform(X)
+
+    binary_model = bundle["rf_binary"]
+    positive_index = list(binary_model.classes_).index(1)
+    prob = binary_model.predict_proba(Xt)[:, positive_index]
+    binary = binary_model.predict(Xt).astype(int)
+
+    class_ids = bundle["rf_multiclass"].predict(Xt).astype(int)
+    categories = np.array([bundle["classes"][int(i)] for i in class_ids], dtype=object)
     return prob, categories, binary
 
 def generate_nsl_demo(count, attack_share, seed):
