@@ -2,15 +2,14 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import joblib
+import random
 from huggingface_hub import hf_hub_download
 
-# The trained model stays in your public Hugging Face Space repository.
-# This avoids storing a 14 MB pickle file directly in GitHub.
 MODEL_REPO_ID = "b24cn019/Intrusion_Detection"
 MODEL_FILENAME = "nsl_kdd_bundle.pkl"
 
 st.set_page_config(
-    page_title="Network Intrusion Detection",
+    page_title="Network Intrusion & Anomaly Detection",
     page_icon="🛡️",
     layout="wide",
 )
@@ -26,161 +25,314 @@ def load_bundle():
 
 st.markdown("""
 <style>
-.main-title {font-size: 2.15rem; font-weight: 750; margin-bottom: .2rem;}
-.sub-title {color: #9ca3af; margin-bottom: 1.2rem;}
-div[data-testid="stMetric"] {
-    background: rgba(128,128,128,.08);
-    border: 1px solid rgba(128,128,128,.18);
-    padding: 14px;
-    border-radius: 12px;
-}
+    .stApp { background: #080f1e; color: #eef4ff; }
+    [data-testid="stSidebar"] { background: #07101c; }
+    .hero-title { font-size: 2rem; font-weight: 800; color: #f4f7ff; margin: 0; }
+    .hero-sub { color: #b6c5d8; font-size: 1.05rem; margin-top: .45rem; }
+    .section-label {
+        display:inline-block; background:#079b79; color:white;
+        padding:7px 12px; border-radius:8px; font-weight:700;
+        margin-bottom:8px;
+    }
+    .metric-card {
+        background:#0d2b26; border:1px solid #16483d;
+        border-radius:15px; padding:20px; min-height:112px;
+    }
+    .metric-number { font-size:2rem; font-weight:800; color:#38d6a2; }
+    .metric-caption { color:#e4f4ef; font-size:1rem; margin-top:5px; }
+    .monitor {
+        background:linear-gradient(135deg,#06251f,#07352c);
+        border:1px solid #0c5948; border-radius:18px;
+        padding:24px; margin:18px 0;
+    }
+    .monitor-title { text-align:center; color:#35d6a3; font-size:1.45rem; font-weight:800; }
+    .connection-row {
+        display:grid; grid-template-columns:60px 1fr 1.7fr;
+        align-items:center; gap:12px; padding:10px 6px;
+        border-bottom:1px solid rgba(130,220,190,.12);
+    }
+    .connection-id {
+        width:38px; height:38px; border-radius:50%;
+        display:flex; align-items:center; justify-content:center;
+        color:#062019; font-weight:800;
+    }
+    .normal-dot { background:#35d6a3; }
+    .alert-dot { background:#ef4d59; color:white; }
+    .normal-text { color:#35d6a3; font-weight:800; font-size:1.05rem; }
+    .alert-text { color:#ff5964; font-weight:800; font-size:1.05rem; }
+    .prob-text { color:#d7e6e4; }
+    .server-box {
+        border:2px solid #ef4d59; border-radius:18px; padding:22px;
+        text-align:center; color:#e9f1f7; min-width:150px;
+    }
+    div[data-testid="stMetric"] {
+        background:#0d2b26; border:1px solid #16483d;
+        padding:14px; border-radius:12px;
+    }
+    .detail-card {
+        background:#0d2b26; border:1px solid #16483d;
+        padding:18px; border-radius:14px; margin-top:10px;
+    }
+    .muted { color:#9fb1c6; font-size:.88rem; }
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown(
-    '<div class="main-title">🛡️ Network Intrusion Detection Dashboard</div>',
-    unsafe_allow_html=True,
-)
-st.markdown(
-    '<div class="sub-title">Machine-learning based network traffic analysis using the NSL-KDD dataset</div>',
-    unsafe_allow_html=True,
-)
-
-with st.sidebar:
-    st.header("About this project")
-    st.write("Upload NSL-KDD network connection records for analysis.")
-    st.write("The trained Random Forest models classify traffic and estimate attack probability.")
-    st.caption("This is a benchmark CSV analysis demo, not a live packet-capture system.")
+@st.cache_resource
+def get_models():
+    return load_bundle()
 
 try:
-    with st.spinner("Loading the trained NSL-KDD model..."):
-        bundle = load_bundle()
+    with st.spinner("Loading trained Random Forest models..."):
+        bundle = get_models()
 except Exception as exc:
-    st.error(f"Could not load the model from Hugging Face: {exc}")
-    st.info(
-        "Confirm that the Hugging Face Space b24cn019/Intrusion_Detection is public "
-        "and contains nsl_kdd_bundle.pkl in its repository root."
-    )
+    st.error(f"Could not load the trained model: {exc}")
     st.stop()
 
-uploaded_file = st.file_uploader(
-    "Upload network traffic CSV/TXT",
-    type=["csv", "txt"],
-    help="Upload NSL-KDD CSV/TXT records with or without a header. The saved model determines feature order.",
-)
-
-if uploaded_file is None:
-    st.info("Upload an NSL-KDD-format file to start detection.")
-    st.markdown("### Dashboard workflow")
-    st.write(
-        "1. Upload network connection records.\n"
-        "2. The app applies the saved preprocessing information.\n"
-        "3. Random Forest predicts normal/attack probability and traffic class.\n"
-        "4. Review alerts and download the prediction results."
-    )
-    st.stop()
-
-try:
-    # Read headerless NSL-KDD files, but also accept CSV/TXT files that include
-    # a column-name row (for example: duration, protocol_type, service, ...).
-    raw = pd.read_csv(uploaded_file, header=None, skipinitialspace=True)
-    if raw.empty:
-        st.error("The uploaded file is empty.")
-        st.stop()
-
-    first_row = {
-        str(value).strip().lower().replace(" ", "_")
-        for value in raw.iloc[0].tolist()
-    }
-    if "duration" in first_row and (
-        "protocol_type" in first_row or "service" in first_row
-    ):
-        raw = raw.iloc[1:].reset_index(drop=True)
-
-    expected = len(bundle["raw_cols"])
-
-    if raw.empty:
-        st.error("The file contains column names but no traffic records.")
-        st.stop()
-
-    if raw.shape[1] < expected:
-        st.error(
-            f"The uploaded file has {raw.shape[1]} columns, but the model expects "
-            f"{expected} feature columns. Please upload the correct NSL-KDD format."
-        )
-        st.stop()
-
-    # NSL-KDD records may contain label/difficulty columns after the feature columns.
-    raw = raw.iloc[:, :expected].copy()
-    raw.columns = bundle["raw_cols"]
-
-    X = (
-        pd.get_dummies(raw, columns=bundle["cat_cols"])
-        if bundle["cat_cols"] else raw.copy()
-    )
+def prepare_features(raw):
+    expected_cols = bundle["raw_cols"]
+    raw = raw.copy()
+    raw = raw.reindex(columns=expected_cols)
+    X = pd.get_dummies(raw, columns=bundle["cat_cols"]) if bundle["cat_cols"] else raw.copy()
     X = X.reindex(columns=bundle["columns"], fill_value=0).astype(float)
-    X_scaled = bundle["scaler"].transform(X)
+    return bundle["scaler"].transform(X)
 
-    attack_probability = bundle["rf_binary"].predict_proba(X_scaled)[:, 1]
+def predict_records(raw):
+    X_scaled = prepare_features(raw)
+    attack_probs = bundle["rf_binary"].predict_proba(X_scaled)[:, 1]
     class_ids = bundle["rf_multiclass"].predict(X_scaled)
-    predicted_classes = [bundle["classes"][int(i)] for i in class_ids]
-
-    output = pd.DataFrame({
-        "Protocol": raw["protocol_type"].astype(str) if "protocol_type" in raw else "",
-        "Service": raw["service"].astype(str) if "service" in raw else "",
-        "Flag": raw["flag"].astype(str) if "flag" in raw else "",
-        "Attack probability": np.round(attack_probability, 3),
-        "Predicted class": predicted_classes,
-        "Verdict": np.where(attack_probability >= 0.5, "ALERT", "Normal"),
+    class_names = [bundle["classes"][int(i)] for i in class_ids]
+    verdicts = np.where(attack_probs >= 0.5, "Attack", "Normal")
+    return pd.DataFrame({
+        "Protocol": raw["protocol_type"].astype(str).values if "protocol_type" in raw else ["—"] * len(raw),
+        "Service": raw["service"].astype(str).values if "service" in raw else ["—"] * len(raw),
+        "Flag": raw["flag"].astype(str).values if "flag" in raw else ["—"] * len(raw),
+        "Attack probability": attack_probs,
+        "Predicted class": class_names,
+        "Verdict": verdicts,
     })
 
-    total = len(output)
-    alerts = int((output["Verdict"] == "ALERT").sum())
-    normal = total - alerts
-    attack_rate = alerts / total if total else 0.0
+def generate_synthetic_candidates(count=240):
+    """Create illustrative NSL-KDD-shaped feature rows for a demo simulation."""
+    cols = bundle["raw_cols"]
+    cat_cols = set(bundle["cat_cols"])
+    rows = []
+    protocols = ["tcp", "udp", "icmp"]
+    services = ["http", "private", "domain_u", "smtp", "ftp_data", "eco_i", "other", "ecr_i"]
+    flags = ["SF", "S0", "REJ", "RSTR", "RSTO", "S1"]
 
-    st.success(f"Analysis completed: {total:,} connection records processed.")
+    for i in range(count):
+        suspicious = i >= int(count * 0.72)
+        row = {}
+        for col in cols:
+            if col in cat_cols:
+                if col == "protocol_type":
+                    row[col] = random.choice(protocols)
+                elif col == "service":
+                    row[col] = random.choice(services)
+                elif col == "flag":
+                    row[col] = random.choice(["S0", "REJ", "RSTO", "S1"]) if suspicious else random.choice(["SF", "SF", "SF", "S1"])
+                else:
+                    row[col] = "normal"
+            else:
+                row[col] = 0.0
 
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Connections analysed", f"{total:,}")
-    col2.metric("Potential attacks", f"{alerts:,}")
-    col3.metric("Normal connections", f"{normal:,}")
-    col4.metric("Attack rate", f"{attack_rate:.1%}")
+        def set_if_present(name, value):
+            if name in row:
+                row[name] = value
 
-    left, right = st.columns(2)
-    with left:
-        st.subheader("Traffic class distribution")
-        st.bar_chart(output["Predicted class"].value_counts())
-    with right:
-        st.subheader("Detection summary")
-        st.write({
-            "Total records": total,
-            "Alerts": alerts,
-            "Normal": normal,
-            "Alert threshold": "0.50 attack probability",
-        })
+        if suspicious:
+            set_if_present("duration", random.randint(0, 300))
+            set_if_present("src_bytes", random.choice([0, 0, 12, 40, 5000, 12000]))
+            set_if_present("dst_bytes", random.choice([0, 0, 20, 100, 3000]))
+            set_if_present("count", random.randint(20, 511))
+            set_if_present("srv_count", random.randint(15, 511))
+            set_if_present("serror_rate", random.uniform(.55, 1.0))
+            set_if_present("srv_serror_rate", random.uniform(.55, 1.0))
+            set_if_present("rerror_rate", random.uniform(.2, 1.0))
+            set_if_present("srv_rerror_rate", random.uniform(.2, 1.0))
+            set_if_present("same_srv_rate", random.uniform(0, .35))
+            set_if_present("diff_srv_rate", random.uniform(.55, 1.0))
+            set_if_present("dst_host_count", random.randint(150, 255))
+            set_if_present("dst_host_srv_count", random.randint(100, 255))
+            set_if_present("dst_host_same_srv_rate", random.uniform(0, .35))
+            set_if_present("dst_host_serror_rate", random.uniform(.55, 1.0))
+            set_if_present("dst_host_srv_serror_rate", random.uniform(.55, 1.0))
+            set_if_present("logged_in", 0)
+        else:
+            set_if_present("duration", random.randint(0, 20))
+            set_if_present("src_bytes", random.randint(50, 2500))
+            set_if_present("dst_bytes", random.randint(100, 5000))
+            set_if_present("count", random.randint(1, 15))
+            set_if_present("srv_count", random.randint(1, 15))
+            set_if_present("serror_rate", random.uniform(0, .08))
+            set_if_present("srv_serror_rate", random.uniform(0, .08))
+            set_if_present("rerror_rate", random.uniform(0, .05))
+            set_if_present("srv_rerror_rate", random.uniform(0, .05))
+            set_if_present("same_srv_rate", random.uniform(.75, 1.0))
+            set_if_present("diff_srv_rate", random.uniform(0, .15))
+            set_if_present("dst_host_count", random.randint(1, 80))
+            set_if_present("dst_host_srv_count", random.randint(1, 80))
+            set_if_present("dst_host_same_srv_rate", random.uniform(.7, 1.0))
+            set_if_present("dst_host_serror_rate", random.uniform(0, .08))
+            set_if_present("dst_host_srv_serror_rate", random.uniform(0, .08))
+            set_if_present("logged_in", 1)
 
-    st.subheader("Connection-level results")
-    filter_choice = st.selectbox(
-        "Filter results", ["All", "Alerts only", "Normal only"]
+        # Randomize remaining numeric columns within modest ranges.
+        for col in cols:
+            if col not in cat_cols and row[col] == 0.0 and col not in {
+                "land", "urgent", "wrong_fragment", "hot", "num_failed_logins",
+                "logged_in", "num_compromised", "root_shell", "su_attempted",
+                "num_root", "num_file_creations", "num_shells",
+                "num_access_files", "is_host_login", "is_guest_login"
+            }:
+                row[col] = random.random() * (3 if suspicious else 1)
+
+        rows.append(row)
+
+    return pd.DataFrame(rows, columns=cols)
+
+def make_demo_batch(scenario):
+    candidates = generate_synthetic_candidates()
+    predictions = predict_records(candidates)
+    candidates = candidates.reset_index(drop=True)
+    predictions = predictions.reset_index(drop=True)
+    combined = pd.concat([candidates, predictions], axis=1)
+    combined = combined.sort_values("Attack probability", ascending=False).reset_index(drop=True)
+
+    if scenario == "Mostly normal (1–2 attacks)":
+        chosen = pd.concat([combined.head(2), combined.tail(6)])
+    elif scenario == "Mixed traffic":
+        chosen = pd.concat([combined.head(4), combined.tail(4)])
+    else:
+        chosen = pd.concat([combined.head(6), combined.tail(2)])
+
+    chosen = chosen.sample(frac=1).reset_index(drop=True)
+    return chosen
+
+st.markdown('<div class="hero-title">🛡️ Network Intrusion & Anomaly Detection</div>', unsafe_allow_html=True)
+st.markdown("**Machine Learning Based Live Traffic Monitor**")
+st.markdown('<div class="hero-sub">Monitor network connections and identify suspicious activity using your trained Random Forest models.</div>', unsafe_allow_html=True)
+
+with st.sidebar:
+    st.markdown("### About this project")
+    st.write("A machine-learning demonstration of network intrusion detection using NSL-KDD-trained Random Forest models.")
+    st.caption("The traffic generator below creates synthetic demonstration records. It does not capture live packets from a network.")
+
+left, right = st.columns([3, 1])
+with left:
+    st.markdown('<div class="section-label">Traffic Scenario</div>', unsafe_allow_html=True)
+    scenario = st.selectbox(
+        "Choose a traffic scenario",
+        ["Mostly normal (1–2 attacks)", "Mixed traffic", "High attack activity"],
+        label_visibility="collapsed",
     )
-    shown = output
-    if filter_choice == "Alerts only":
-        shown = output[output["Verdict"] == "ALERT"]
-    elif filter_choice == "Normal only":
-        shown = output[output["Verdict"] == "Normal"]
+with right:
+    st.write("")
+    generate = st.button("🔄 Generate New Traffic", type="primary", use_container_width=True)
 
-    st.dataframe(shown, use_container_width=True, hide_index=True)
-    st.download_button(
-        "Download detection results (CSV)",
-        data=output.to_csv(index=False).encode("utf-8"),
-        file_name="network_intrusion_detection_results.csv",
-        mime="text/csv",
-    )
+if generate or "traffic_batch" not in st.session_state:
+    with st.spinner("Generating sample connections and running model predictions..."):
+        st.session_state["traffic_batch"] = make_demo_batch(scenario)
+        st.session_state["traffic_scenario"] = scenario
+        st.session_state["selected_connection"] = 0
 
-except Exception as exc:
-    st.error(f"Could not analyse this file: {exc}")
-    st.info(
-        "Check that the file is comma-separated NSL-KDD data with the expected feature columns. "
-        "Both headered and headerless files are supported."
+batch = st.session_state["traffic_batch"]
+results = batch[["Protocol", "Service", "Flag", "Attack probability", "Predicted class", "Verdict"]].copy()
+results["Attack probability"] = results["Attack probability"].astype(float)
+total = len(results)
+attacks = int((results["Verdict"] == "Attack").sum())
+normal = total - attacks
+attack_rate = attacks / total if total else 0
+
+m1, m2, m3 = st.columns(3)
+with m1:
+    st.markdown(f'<div class="metric-card"><div class="metric-number">{total}</div><div class="metric-caption">Total Connections</div></div>', unsafe_allow_html=True)
+with m2:
+    st.markdown(f'<div class="metric-card"><div class="metric-number" style="color:#ff5964">{attacks}</div><div class="metric-caption">Detected Attacks</div></div>', unsafe_allow_html=True)
+with m3:
+    st.markdown(f'<div class="metric-card"><div class="metric-number">{normal}</div><div class="metric-caption">Normal Connections</div></div>', unsafe_allow_html=True)
+
+st.markdown('<div class="monitor"><div class="monitor-title">LIVE NETWORK TRAFFIC MONITOR</div>', unsafe_allow_html=True)
+for i, row in results.iterrows():
+    is_attack = row["Verdict"] == "Attack"
+    dot_class = "alert-dot" if is_attack else "normal-dot"
+    text_class = "alert-text" if is_attack else "normal-text"
+    label = "ATTACK" if is_attack else "Normal"
+    probability = float(row["Attack probability"]) * 100
+    st.markdown(
+        f'<div class="connection-row">'
+        f'<div class="connection-id {dot_class}">{i+1}</div>'
+        f'<div class="{text_class}">{label}</div>'
+        f'<div class="prob-text">{probability:.1f}% attack probability</div>'
+        f'</div>',
+        unsafe_allow_html=True,
     )
+st.markdown('</div>', unsafe_allow_html=True)
+
+st.markdown('<div class="section-label">Select Connection</div>', unsafe_allow_html=True)
+connection_index = st.selectbox(
+    "Choose a connection to inspect",
+    options=list(range(total)),
+    format_func=lambda x: f"Connection {x+1}",
+    key="connection_picker",
+    label_visibility="collapsed",
+)
+selected = batch.iloc[connection_index]
+is_attack = selected["Verdict"] == "Attack"
+status_color = "#ff5964" if is_attack else "#35d6a3"
+
+st.markdown(
+    f'<div class="detail-card">'
+    f'<h3 style="color:{status_color};margin-top:0">Connection {connection_index+1}: {selected["Predicted class"]}</h3>'
+    f'<p>Attack probability: <b>{float(selected["Attack probability"])*100:.2f}%</b></p>'
+    f'<p>Traffic type: <b>{selected["Verdict"]}</b></p>'
+    f'<p>Protocol: <b>{selected["Protocol"]}</b> &nbsp; Service: <b>{selected["Service"]}</b> &nbsp; Flag: <b>{selected["Flag"]}</b></p>'
+    f'<p class="muted">Ground-truth category: Not available for generated synthetic traffic. This is the model prediction.</p>'
+    f'</div>',
+    unsafe_allow_html=True,
+)
+
+st.subheader("Connection Summary")
+display = results.copy()
+display.insert(0, "Connection", [f"Connection {i+1}" for i in range(total)])
+display["Attack probability"] = (display["Attack probability"] * 100).round(2).astype(str) + "%"
+st.dataframe(display, use_container_width=True, hide_index=True)
+st.download_button(
+    "⬇️ Download simulated traffic results",
+    data=display.to_csv(index=False).encode("utf-8"),
+    file_name="simulated_intrusion_detection_results.csv",
+    mime="text/csv",
+)
+
+with st.expander("Analyse your own NSL-KDD test file"):
+    st.caption("Upload a benchmark NSL-KDD CSV/TXT file. Headered and headerless files are supported.")
+    uploaded = st.file_uploader("Choose NSL-KDD file", type=["csv", "txt"], key="benchmark_upload")
+    if uploaded is not None:
+        try:
+            raw = pd.read_csv(uploaded, header=None, skipinitialspace=True)
+            if raw.empty:
+                st.error("The uploaded file is empty.")
+            else:
+                first_row = {str(v).strip().lower().replace(" ", "_") for v in raw.iloc[0].tolist()}
+                if "duration" in first_row and ("protocol_type" in first_row or "service" in first_row):
+                    raw = raw.iloc[1:].reset_index(drop=True)
+                expected = len(bundle["raw_cols"])
+                if raw.shape[1] < expected:
+                    st.error(f"Expected at least {expected} columns; found {raw.shape[1]}.")
+                else:
+                    raw = raw.iloc[:, :expected].copy()
+                    raw.columns = bundle["raw_cols"]
+                    uploaded_predictions = predict_records(raw)
+                    count = len(uploaded_predictions)
+                    detected = int((uploaded_predictions["Verdict"] == "Attack").sum())
+                    st.success(f"Analysed {count:,} records. Model flagged {detected:,} as potential attacks.")
+                    st.dataframe(uploaded_predictions.head(100), use_container_width=True, hide_index=True)
+                    st.download_button(
+                        "Download benchmark predictions",
+                        data=uploaded_predictions.to_csv(index=False).encode("utf-8"),
+                        file_name="nsl_kdd_predictions.csv",
+                        mime="text/csv",
+                        key="download_benchmark",
+                    )
+        except Exception as exc:
+            st.error(f"Could not analyse the file: {exc}")
