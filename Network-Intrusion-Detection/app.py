@@ -69,45 +69,44 @@ with st.sidebar:
     st.write("An attack alert means the model thinks that connection may be malicious.")
     st.caption("Dataset replay uses recorded benchmark rows. It is not live packet capture.")
 
-try:
-    if dataset_name == "UNSW-NB15":
-        bundle = load_unsw_bundle()
-        feature_cols = bundle["feature_cols"]
-        cat_cols = bundle["categorical_cols"]
-        source_columns = bundle["all_columns"]
-        dataset_df = None
-        source_name = "UNSW-NB15 testing dataset"
-        try:
-            dataset_df = load_unsw_test_data()
-        except Exception:
-            st.warning("The UNSW test CSV is not yet available in your Hugging Face Space.")
-            st.info("Upload UNSW_NB15_testing-set.csv to the root of the Hugging Face Space repository, or use the upload box below.")
-        uploaded_unsw = st.file_uploader("Or upload UNSW-NB15 testing CSV", type=["csv"], key="unsw_dataset_source")
-        if uploaded_unsw is not None:
-            dataset_df = pd.read_csv(uploaded_unsw, low_memory=False)
-            source_name = uploaded_unsw.name
-    else:
-        bundle = load_nsl_bundle()
-        feature_cols = bundle["raw_cols"]
-        cat_cols = bundle["cat_cols"]
-        dataset_df = None
-        source_name = "NSL-KDD uploaded test file"
-        uploaded_nsl = st.file_uploader("Upload NSL-KDD KDDTest+ / test CSV or TXT", type=["csv", "txt"], key="nsl_dataset_source")
-        if uploaded_nsl is not None:
-            uploaded_nsl.seek(0)
-            raw_nsl = pd.read_csv(uploaded_nsl, header=None, skipinitialspace=True)
-            if raw_nsl.empty:
-                st.error("The NSL-KDD file is empty.")
-                st.stop()
-            first = {str(v).strip().lower().replace(" ", "_") for v in raw_nsl.iloc[0].tolist()}
-            if "duration" in first and "protocol_type" in first:
-                raw_nsl = raw_nsl.iloc[1:].reset_index(drop=True)
-            if raw_nsl.shape[1] < len(bundle["raw_cols"]):
-                st.error(f"Expected at least {len(bundle['raw_cols'])} NSL-KDD feature columns.")
-                st.stop()
-            raw_nsl.columns = list(bundle["raw_cols"]) + [f"extra_{i}" for i in range(raw_nsl.shape[1]-len(bundle["raw_cols"]))]
-            dataset_df = raw_nsl
-            source_name = uploaded_nsl.name
+if dataset_name == "UNSW-NB15":
+    bundle = load_unsw_bundle()
+    feature_cols = bundle["feature_cols"]
+    cat_cols = bundle["categorical_cols"]
+    source_columns = bundle["all_columns"]
+    dataset_df = None
+    source_name = "UNSW-NB15 testing dataset"
+    try:
+        dataset_df = load_unsw_test_data()
+    except Exception:
+        st.warning("The UNSW test CSV is not yet available in your Hugging Face Space.")
+        st.info("Upload UNSW_NB15_testing-set.csv to the root of the Hugging Face Space repository, or use the upload box below.")
+    uploaded_unsw = st.file_uploader("Or upload UNSW-NB15 testing CSV", type=["csv"], key="unsw_dataset_source")
+    if uploaded_unsw is not None:
+        dataset_df = pd.read_csv(uploaded_unsw, low_memory=False)
+        source_name = uploaded_unsw.name
+else:
+    bundle = load_nsl_bundle()
+    feature_cols = bundle["raw_cols"]
+    cat_cols = bundle["cat_cols"]
+    dataset_df = None
+    source_name = "NSL-KDD uploaded test file"
+    uploaded_nsl = st.file_uploader("Upload NSL-KDD KDDTest+ / test CSV or TXT", type=["csv", "txt"], key="nsl_dataset_source")
+    if uploaded_nsl is not None:
+        uploaded_nsl.seek(0)
+        raw_nsl = pd.read_csv(uploaded_nsl, header=None, skipinitialspace=True)
+        if raw_nsl.empty:
+            st.error("The NSL-KDD file is empty.")
+            st.stop()
+        first = {str(v).strip().lower().replace(" ", "_") for v in raw_nsl.iloc[0].tolist()}
+        if "duration" in first and "protocol_type" in first:
+            raw_nsl = raw_nsl.iloc[1:].reset_index(drop=True)
+        if raw_nsl.shape[1] < len(bundle["raw_cols"]):
+            st.error(f"Expected at least {len(bundle['raw_cols'])} NSL-KDD feature columns.")
+            st.stop()
+        raw_nsl.columns = list(bundle["raw_cols"]) + [f"extra_{i}" for i in range(raw_nsl.shape[1]-len(bundle["raw_cols"]))]
+        dataset_df = raw_nsl
+        source_name = uploaded_nsl.name
 
 def predict_nsl(frame):
     X = frame[bundle["raw_cols"]].copy()
