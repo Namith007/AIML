@@ -66,7 +66,7 @@ except Exception as exc:
 uploaded_file = st.file_uploader(
     "Upload network traffic CSV/TXT",
     type=["csv", "txt"],
-    help="Upload NSL-KDD records without a header. The saved model determines feature order.",
+    help="Upload NSL-KDD CSV/TXT records with or without a header. The saved model determines feature order.",
 )
 
 if uploaded_file is None:
@@ -81,8 +81,27 @@ if uploaded_file is None:
     st.stop()
 
 try:
-    raw = pd.read_csv(uploaded_file, header=None)
+    # Read headerless NSL-KDD files, but also accept CSV/TXT files that include
+    # a column-name row (for example: duration, protocol_type, service, ...).
+    raw = pd.read_csv(uploaded_file, header=None, skipinitialspace=True)
+    if raw.empty:
+        st.error("The uploaded file is empty.")
+        st.stop()
+
+    first_row = {
+        str(value).strip().lower().replace(" ", "_")
+        for value in raw.iloc[0].tolist()
+    }
+    if "duration" in first_row and (
+        "protocol_type" in first_row or "service" in first_row
+    ):
+        raw = raw.iloc[1:].reset_index(drop=True)
+
     expected = len(bundle["raw_cols"])
+
+    if raw.empty:
+        st.error("The file contains column names but no traffic records.")
+        st.stop()
 
     if raw.shape[1] < expected:
         st.error(
@@ -162,6 +181,6 @@ try:
 except Exception as exc:
     st.error(f"Could not analyse this file: {exc}")
     st.info(
-        "Check that the file is comma-separated NSL-KDD data without a header "
-        "and contains the expected feature columns."
+        "Check that the file is comma-separated NSL-KDD data with the expected feature columns. "
+        "Both headered and headerless files are supported."
     )
